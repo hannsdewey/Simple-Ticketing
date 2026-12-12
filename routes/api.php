@@ -1,0 +1,7 @@
+<?php
+
+use App\Http\Controllers\Api\ServiceRequestController;
+use Illuminate\Support\Facades\Route;
+
+Route::get('/requests', [ServiceRequestController::class, 'index']);
+Route::post('/requests', [ServiceRequestController::class, 'store']);
