@@ -6,6 +6,9 @@ const loading = ref(true);
 const submitting = ref(false);
 const errorMessage = ref('');
 
+// Tracks which row ID is currently sending a PATCH request (so we can disable it while saving)
+const savingId = ref(null);
+
 const form = ref({
     title: '',
     branch: '',
@@ -61,11 +64,48 @@ async function createRequest() {
     }
 }
 
-// Helper function to map priority values to Tailwind badge colors
 function priorityBadgeClass(priority) {
     if (priority === 'high') return 'bg-red-100 text-red-700 border-red-200';
     if (priority === 'medium') return 'bg-amber-100 text-amber-800 border-amber-200';
     return 'bg-slate-100 text-slate-700 border-slate-200';
+}
+
+// Colors the <select> box based on the ticket's current status
+function statusSelectClass(status) {
+    if (status === 'open') return 'bg-blue-100 text-blue-800 border-blue-200';
+    if (status === 'in_progress') return 'bg-yellow-100 text-yellow-800 border-yellow-200';
+    if (status === 'resolved') return 'bg-green-100 text-green-800 border-green-200';
+    if (status === 'closed') return 'bg-red-100 text-red-800 border-red-200';
+    return 'bg-slate-100 text-slate-700 border-slate-200';
+}
+
+// Runs when the user picks a new status from the dropdown
+async function updateRequestStatus(item, newStatus) {
+    savingId.value = item.id; // Lock only this row while saving
+    errorMessage.value = '';
+
+    try {
+        // Tell Laravel to update this ticket's status in MariaDB
+        const res = await fetch(`/api/requests/${item.id}`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+            },
+            body: JSON.stringify({ status: newStatus }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Failed to update status');
+
+        // Update the row in Vue using the saved record returned by Laravel
+        item.status = data.status;
+    } catch (err) {
+        errorMessage.value = err.message || 'Network error while updating status.';
+        await fetchRequests(); // Reload from DB so the dropdown doesn't show an unsaved status
+    } finally {
+        savingId.value = null; // Unlock the row
+    }
 }
 
 onMounted(() => {
@@ -156,7 +196,7 @@ onMounted(() => {
             </div>
 
             <!-- Requests Table -->
-            <div v-else class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+            <div v-else class="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
                 <table class="w-full text-left text-sm">
                     <thead class="bg-slate-100 border-b border-slate-200 text-xs uppercase tracking-wider text-slate-600">
                         <tr>
@@ -186,9 +226,19 @@ onMounted(() => {
                                 </span>
                             </td>
                             <td class="px-4 py-3">
-                                <span class="inline-block rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-xs font-medium text-blue-700 capitalize">
-                                    {{ item.status.replace('_', ' ') }}
-                                </span>
+                                <!-- Native dropdown: browser handles opening, closing, and Escape automatically -->
+                                <select
+                                    :value="item.status"
+                                    :disabled="savingId === item.id"
+                                    @change="updateRequestStatus(item, $event.target.value)"
+                                    class="rounded-full border px-3 py-1 text-xs font-medium cursor-pointer disabled:opacity-60"
+                                    :class="statusSelectClass(item.status)"
+                                >
+                                    <option value="open">Open</option>
+                                    <option value="in_progress">In Progress</option>
+                                    <option value="resolved">Resolved</option>
+                                    <option value="closed">Closed</option>
+                                </select>
                             </td>
                         </tr>
                         <tr v-if="requests.length === 0">

@@ -43,4 +43,17 @@ class ServiceRequestController extends Controller
 
         return response()->json($created, 201);
     }
+
+    public function update(Request $request, ServiceRequest $serviceRequest): JsonResponse
+    {
+        $validated = $request->validate([
+            'status' => ['required', 'in:open,in_progress,resolved,closed'],
+        ]);
+
+        $serviceRequest->update([
+            'status' => $validated['status'],
+        ]);
+
+        return response()->json($serviceRequest);
+    }
 }
