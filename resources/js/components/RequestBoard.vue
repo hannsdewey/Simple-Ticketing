@@ -114,6 +114,7 @@ onMounted(() => {
 
 //Delete request
 const pendingDeleteItem = ref(null);
+const deletingId = ref(null);
 
 function openDeleteModal(item) {
     pendingDeleteItem.value = item;
