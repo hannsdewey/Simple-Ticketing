@@ -111,6 +111,49 @@ async function updateRequestStatus(item, newStatus) {
 onMounted(() => {
     fetchRequests();
 });
+
+//Delete request
+const pendingDeleteItem = ref(null);
+
+function openDeleteModal(item) {
+    pendingDeleteItem.value = item;
+}
+
+function closeDeleteModal() {
+    if (deletingId.value !== null) return;
+    pendingDeleteItem.value = null;
+}
+
+async function confirmDelete() {
+    const item = pendingDeleteItem.value;
+    if (!item) return;
+
+    deletingId.value = item.id;
+    errorMessage.value = '';
+
+    try {
+        const res = await fetch(`/api/requests/${item.id}`, {
+            method: 'DELETE',
+            headers: {
+                'Accept': 'application/json',
+            },
+        });
+
+        if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            errorMessage.value = data.message || 'Failed to delete request.';
+            return;
+        }
+
+        requests.value = requests.value.filter((req) => req.id !== item.id);
+        pendingDeleteItem.value = null;
+    } catch (err) {
+        errorMessage.value = 'Network error while deleting request.';
+    } finally {
+        deletingId.value = null;
+    }
+}
+
 </script>
 
 <template>
@@ -186,6 +229,52 @@ onMounted(() => {
                 </div>
             </form>
 
+             <!-- Delete Confirmation Modal -->
+        <div
+            v-if="pendingDeleteItem"
+            class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4"
+            @click.self="closeDeleteModal"
+        >
+            <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="delete-modal-title"
+                class="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+            >
+                <h2 id="delete-modal-title" class="text-lg font-bold text-slate-900">
+                    Delete Service Request
+                </h2>
+                <p class="mt-2 text-sm text-slate-600">
+                    Are you sure you want to permanently remove
+                    <span class="font-mono font-semibold text-slate-900">{{ pendingDeleteItem.ticket_code }}</span>?
+                </p>
+
+                <div class="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
+                    <div class="font-medium text-slate-900">{{ pendingDeleteItem.title }}</div>
+                    <div class="text-xs text-slate-500">Branch: {{ pendingDeleteItem.branch }}</div>
+                </div>
+
+                <div class="mt-6 flex justify-end gap-3">
+                    <button
+                        type="button"
+                        :disabled="deletingId !== null"
+                        @click="closeDeleteModal"
+                        class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer transition"
+                    >
+                        Cancel
+                    </button>
+                    <button
+                        type="button"
+                        :disabled="deletingId !== null"
+                        @click="confirmDelete"
+                        class="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer transition"
+                    >
+                        {{ deletingId !== null ? 'Deleting...' : 'Delete Ticket' }}
+                    </button>
+                </div>
+            </div>
+        </div>
+
             <!-- Feedback Messages -->
             <div v-if="errorMessage" class="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
                 {{ errorMessage }}
@@ -205,6 +294,7 @@ onMounted(() => {
                             <th class="px-4 py-3">Branch</th>
                             <th class="px-4 py-3">Priority</th>
                             <th class="px-4 py-3">Status</th>
+                            <th class="px-4 py-3">Actions</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-200">
@@ -240,11 +330,22 @@ onMounted(() => {
                                     <option value="closed">Closed</option>
                                 </select>
                             </td>
+                           <td class="px-4 py-3 text-right whitespace-nowrap">
+                            <button
+                                type="button"
+                                :disabled="deletingId === item.id"
+                                @click="openDeleteModal(item)"
+                                class="rounded-lg border border-red-200 bg-red-50 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50 cursor-pointer transition"
+                            >
+                                {{ deletingId === item.id ? 'Deleting...' : 'Delete' }}
+                            </button>
+                        </td>
                         </tr>
                         <tr v-if="requests.length === 0">
                             <td colspan="5" class="px-4 py-8 text-center text-slate-500">
                                 No requests yet. Submit one above to test MariaDB!
                             </td>
+                        
                         </tr>
                     </tbody>
                 </table>

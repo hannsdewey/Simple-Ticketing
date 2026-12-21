@@ -56,4 +56,15 @@ class ServiceRequestController extends Controller
 
         return response()->json($serviceRequest);
     }
+
+     public function destroy(ServiceRequest $serviceRequest): JsonResponse
+    {
+        $serviceRequest->delete();
+
+        return response()->json([
+            'deleted' => true,
+            'id' => $serviceRequest->id,
+        ]);
+    }
 }
+   
