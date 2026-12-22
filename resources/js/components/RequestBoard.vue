@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted } from 'vue';
+import { ref, onMounted, onBeforeUnmount, watch } from 'vue';
 
 const requests = ref([]);
 const loading = ref(true);
@@ -9,6 +9,17 @@ const errorMessage = ref('');
 // Tracks which row ID is currently sending a PATCH request (so we can disable it while saving)
 const savingId = ref(null);
 
+// Tracks delete modal state and active row deletion
+const pendingDeleteItem = ref(null);
+const deletingId = ref(null);
+
+// Slice 4 filter state
+const filters = ref({
+    q: '',
+    branch: '',
+    status: '',
+});
+
 const form = ref({
     title: '',
     branch: '',
@@ -16,12 +27,22 @@ const form = ref({
     notes: '',
 });
 
+let searchTimeout = null;
+
 async function fetchRequests() {
     loading.value = true;
     errorMessage.value = '';
 
     try {
-        const res = await fetch('/api/requests');
+        const params = new URLSearchParams();
+        if (filters.value.q.trim()) params.set('q', filters.value.q.trim());
+        if (filters.value.branch.trim()) params.set('branch', filters.value.branch.trim());
+        if (filters.value.status) params.set('status', filters.value.status);
+
+        const queryString = params.toString();
+        const url = queryString ? `/api/requests?${queryString}` : '/api/requests';
+
+        const res = await fetch(url);
         if (!res.ok) throw new Error('Failed to load requests');
         requests.value = await res.json();
     } catch (err) {
@@ -81,11 +102,10 @@ function statusSelectClass(status) {
 
 // Runs when the user picks a new status from the dropdown
 async function updateRequestStatus(item, newStatus) {
-    savingId.value = item.id; // Lock only this row while saving
+    savingId.value = item.id;
     errorMessage.value = '';
 
     try {
-        // Tell Laravel to update this ticket's status in MariaDB
         const res = await fetch(`/api/requests/${item.id}`, {
             method: 'PATCH',
             headers: {
@@ -98,23 +118,14 @@ async function updateRequestStatus(item, newStatus) {
         const data = await res.json();
         if (!res.ok) throw new Error(data.message || 'Failed to update status');
 
-        // Update the row in Vue using the saved record returned by Laravel
         item.status = data.status;
     } catch (err) {
         errorMessage.value = err.message || 'Network error while updating status.';
-        await fetchRequests(); // Reload from DB so the dropdown doesn't show an unsaved status
+        await fetchRequests();
     } finally {
-        savingId.value = null; // Unlock the row
+        savingId.value = null;
     }
 }
-
-onMounted(() => {
-    fetchRequests();
-});
-
-//Delete request
-const pendingDeleteItem = ref(null);
-const deletingId = ref(null);
 
 function openDeleteModal(item) {
     pendingDeleteItem.value = item;
@@ -155,6 +166,38 @@ async function confirmDelete() {
     }
 }
 
+function resetFilters() {
+    filters.value.q = '';
+    filters.value.branch = '';
+    filters.value.status = '';
+}
+
+function handleKeydown(event) {
+    if (event.key === 'Escape' && pendingDeleteItem.value) {
+        closeDeleteModal();
+    }
+}
+
+watch(
+    filters,
+    () => {
+        clearTimeout(searchTimeout);
+        searchTimeout = setTimeout(() => {
+            fetchRequests();
+        }, 250);
+    },
+    { deep: true }
+);
+
+onMounted(() => {
+    fetchRequests();
+    window.addEventListener('keydown', handleKeydown);
+});
+
+onBeforeUnmount(() => {
+    clearTimeout(searchTimeout);
+    window.removeEventListener('keydown', handleKeydown);
+});
 </script>
 
 <template>
@@ -230,56 +273,105 @@ async function confirmDelete() {
                 </div>
             </form>
 
-             <!-- Delete Confirmation Modal -->
-        <div
-            v-if="pendingDeleteItem"
-            class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4"
-            @click.self="closeDeleteModal"
-        >
+            <!-- Delete Confirmation Modal -->
             <div
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="delete-modal-title"
-                class="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+                v-if="pendingDeleteItem"
+                class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4"
+                @click.self="closeDeleteModal"
             >
-                <h2 id="delete-modal-title" class="text-lg font-bold text-slate-900">
-                    Delete Service Request
-                </h2>
-                <p class="mt-2 text-sm text-slate-600">
-                    Are you sure you want to permanently remove
-                    <span class="font-mono font-semibold text-slate-900">{{ pendingDeleteItem.ticket_code }}</span>?
-                </p>
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="delete-modal-title"
+                    class="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+                >
+                    <h2 id="delete-modal-title" class="text-lg font-bold text-slate-900">
+                        Delete Service Request
+                    </h2>
+                    <p class="mt-2 text-sm text-slate-600">
+                        Are you sure you want to permanently remove
+                        <span class="font-mono font-semibold text-slate-900">{{ pendingDeleteItem.ticket_code }}</span>?
+                    </p>
 
-                <div class="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
-                    <div class="font-medium text-slate-900">{{ pendingDeleteItem.title }}</div>
-                    <div class="text-xs text-slate-500">Branch: {{ pendingDeleteItem.branch }}</div>
-                </div>
+                    <div class="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
+                        <div class="font-medium text-slate-900">{{ pendingDeleteItem.title }}</div>
+                        <div class="text-xs text-slate-500">Branch: {{ pendingDeleteItem.branch }}</div>
+                    </div>
 
-                <div class="mt-6 flex justify-end gap-3">
-                    <button
-                        type="button"
-                        :disabled="deletingId !== null"
-                        @click="closeDeleteModal"
-                        class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer transition"
-                    >
-                        Cancel
-                    </button>
-                    <button
-                        type="button"
-                        :disabled="deletingId !== null"
-                        @click="confirmDelete"
-                        class="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer transition"
-                    >
-                        {{ deletingId !== null ? 'Deleting...' : 'Delete Ticket' }}
-                    </button>
+                    <div class="mt-6 flex justify-end gap-3">
+                        <button
+                            type="button"
+                            :disabled="deletingId !== null"
+                            @click="closeDeleteModal"
+                            class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer transition"
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            type="button"
+                            :disabled="deletingId !== null"
+                            @click="confirmDelete"
+                            class="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer transition"
+                        >
+                            {{ deletingId !== null ? 'Deleting...' : 'Delete Ticket' }}
+                        </button>
+                    </div>
                 </div>
             </div>
-        </div>
 
             <!-- Feedback Messages -->
             <div v-if="errorMessage" class="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
                 {{ errorMessage }}
             </div>
+
+            <!-- Filter & Search Bar -->
+            <section class="mb-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                <div class="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+                    <div class="md:col-span-2">
+                        <label class="block text-xs font-medium text-slate-600 mb-1">Search (Ticket, Title, Notes)</label>
+                        <input
+                            v-model="filters.q"
+                            type="text"
+                            placeholder="e.g., REQ-0001, scanner, USB..."
+                            class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                        />
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-medium text-slate-600 mb-1">Branch</label>
+                        <input
+                            v-model="filters.branch"
+                            type="text"
+                            placeholder="e.g., Caloocan"
+                            class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                        />
+                    </div>
+
+                    <div class="flex items-end gap-2">
+                        <div class="flex-1">
+                            <label class="block text-xs font-medium text-slate-600 mb-1">Status</label>
+                            <select
+                                v-model="filters.status"
+                                class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                            >
+                                <option value="">All</option>
+                                <option value="open">Open</option>
+                                <option value="in_progress">In Progress</option>
+                                <option value="resolved">Resolved</option>
+                                <option value="closed">Closed</option>
+                            </select>
+                        </div>
+
+                        <button
+                            type="button"
+                            @click="resetFilters"
+                            class="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-50 cursor-pointer transition"
+                        >
+                            Reset
+                        </button>
+                    </div>
+                </div>
+            </section>
 
             <div v-if="loading" class="text-center py-8 text-sm text-slate-500">
                 Loading requests from MariaDB...
@@ -295,7 +387,7 @@ async function confirmDelete() {
                             <th class="px-4 py-3">Branch</th>
                             <th class="px-4 py-3">Priority</th>
                             <th class="px-4 py-3">Status</th>
-                            <th class="px-4 py-3">Actions</th>
+                            <th class="px-4 py-3 text-right">Actions</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-200">
@@ -317,7 +409,6 @@ async function confirmDelete() {
                                 </span>
                             </td>
                             <td class="px-4 py-3">
-                                <!-- Native dropdown: browser handles opening, closing, and Escape automatically -->
                                 <select
                                     :value="item.status"
                                     :disabled="savingId === item.id"
@@ -331,26 +422,25 @@ async function confirmDelete() {
                                     <option value="closed">Closed</option>
                                 </select>
                             </td>
-                           <td class="px-4 py-3 text-right whitespace-nowrap">
-                            <button
-                                type="button"
-                                :disabled="deletingId === item.id"
-                                @click="openDeleteModal(item)"
-                                class="rounded-lg border border-red-200 bg-red-50 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50 cursor-pointer transition"
-                            >
-                                {{ deletingId === item.id ? 'Deleting...' : 'Delete' }}
-                            </button>
-                        </td>
+                            <td class="px-4 py-3 text-right whitespace-nowrap">
+                                <button
+                                    type="button"
+                                    :disabled="deletingId === item.id"
+                                    @click="openDeleteModal(item)"
+                                    class="rounded-lg border border-red-200 bg-red-50 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50 cursor-pointer transition"
+                                >
+                                    {{ deletingId === item.id ? 'Deleting...' : 'Delete' }}
+                                </button>
+                            </td>
                         </tr>
                         <tr v-if="requests.length === 0">
-                            <td colspan="5" class="px-4 py-8 text-center text-slate-500">
-                                No requests yet. Submit one above to test MariaDB!
+                            <td colspan="6" class="px-4 py-8 text-center text-slate-500">
+                                No matching requests found. Submit one above or reset your filters.
                             </td>
-                        
                         </tr>
                     </tbody>
                 </table>
             </div>
         </main>
     </div>
-</template>
+</template>s

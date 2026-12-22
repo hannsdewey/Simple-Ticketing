@@ -10,14 +10,34 @@ use Illuminate\Support\Facades\DB;
 
 class ServiceRequestController extends Controller
 {
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
-        $requests = ServiceRequest::query()
-            ->latest()
-            ->get();
+        $validated = $request->validate([
+            'branch' => ['nullable', 'string', 'max:100'],
+            'status' => ['nullable', 'in:open,in_progress,resolved,closed'],
+            'q'      => ['nullable', 'string', 'max:150'],
+        ]);
 
-        return response()->json($requests);
+        $query = ServiceRequest::query()
+            ->when($validated['branch'] ?? null, function ($q, $branch) {
+                $q->where('branch', 'like', '%' . trim($branch) . '%');
+            })
+            ->when($validated['status'] ?? null, function ($q, $status) {
+                $q->where('status', $status);
+            })
+            ->when($validated['q'] ?? null, function ($q, $search) {
+                $term = '%' . trim($search) . '%';
+                $q->where(function ($sub) use ($term) {
+                    $sub->where('ticket_code', 'like', $term)
+                        ->orWhere('title', 'like', $term)
+                        ->orWhere('notes', 'like', $term);
+                });
+            })
+            ->latest();
+
+        return response()->json($query->get());
     }
+
 
     public function store(Request $request): JsonResponse
     {
