@@ -3,10 +3,11 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\RequestLog;
 use App\Models\ServiceRequest;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 class ServiceRequestController extends Controller
 {
@@ -19,6 +20,7 @@ class ServiceRequestController extends Controller
         ]);
 
         $query = ServiceRequest::query()
+            ->with('logs')
             ->when($validated['branch'] ?? null, function ($q, $branch) {
                 $q->where('branch', 'like', '%' . trim($branch) . '%');
             })
@@ -38,30 +40,34 @@ class ServiceRequestController extends Controller
         return response()->json($query->get());
     }
 
-
     public function store(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'title' => ['required', 'string', 'max:255'],
-            'branch' => ['required', 'string', 'max:120'],
+            'title'    => ['required', 'string', 'max:150'],
+            'branch'   => ['required', 'string', 'max:100'],
             'priority' => ['required', 'in:low,medium,high'],
-            'notes' => ['nullable', 'string'],
+            'notes'    => ['nullable', 'string', 'max:1000'],
         ]);
 
-        $created = DB::transaction(function () use ($validated) {
-            $nextNumber = (ServiceRequest::max('id') ?? 0) + 1;
+        $nextNumber = (ServiceRequest::max('id') ?? 0) + 1;
+        $ticketCode = 'REQ-' . str_pad((string) $nextNumber, 4, '0', STR_PAD_LEFT) . '-' . Str::upper(Str::random(2));
 
-            return ServiceRequest::create([
-                'ticket_code' => sprintf('REQ-%04d', $nextNumber),
-                'title' => $validated['title'],
-                'branch' => $validated['branch'],
-                'priority' => $validated['priority'],
-                'status' => 'open',
-                'notes' => $validated['notes'] ?? null,
-            ]);
-        });
+        $serviceRequest = ServiceRequest::create([
+            'ticket_code' => $ticketCode,
+            'title'       => trim($validated['title']),
+            'branch'      => trim($validated['branch']),
+            'priority'    => $validated['priority'],
+            'status'      => 'open',
+            'notes'       => isset($validated['notes']) ? trim($validated['notes']) : null,
+        ]);
 
-        return response()->json($created, 201);
+        $serviceRequest->logs()->create([
+            'action'    => 'created',
+            'to_status' => $serviceRequest->status,
+            'message'   => "Ticket {$serviceRequest->ticket_code} created for {$serviceRequest->branch}.",
+        ]);
+
+        return response()->json($serviceRequest->load('logs'), 201);
     }
 
     public function update(Request $request, ServiceRequest $serviceRequest): JsonResponse
@@ -70,21 +76,27 @@ class ServiceRequestController extends Controller
             'status' => ['required', 'in:open,in_progress,resolved,closed'],
         ]);
 
-        $serviceRequest->update([
-            'status' => $validated['status'],
-        ]);
+        $oldStatus = $serviceRequest->status;
+        $newStatus = $validated['status'];
 
-        return response()->json($serviceRequest);
+        $serviceRequest->update(['status' => $newStatus]);
+
+        if ($oldStatus !== $newStatus) {
+            $serviceRequest->logs()->create([
+                'action'      => 'status_changed',
+                'from_status' => $oldStatus,
+                'to_status'   => $newStatus,
+                'message'     => "Status changed from {$oldStatus} to {$newStatus}.",
+            ]);
+        }
+
+        return response()->json($serviceRequest->load('logs'));
     }
 
-     public function destroy(ServiceRequest $serviceRequest): JsonResponse
+    public function destroy(ServiceRequest $serviceRequest): JsonResponse
     {
         $serviceRequest->delete();
 
-        return response()->json([
-            'deleted' => true,
-            'id' => $serviceRequest->id,
-        ]);
+        return response()->json(['deleted' => true]);
     }
 }
-   

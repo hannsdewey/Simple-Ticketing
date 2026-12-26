@@ -6,6 +6,17 @@ const loading = ref(true);
 const submitting = ref(false);
 const errorMessage = ref('');
 
+// Activity Logs
+const activeLogItem = ref(null);
+
+function openHistoryModal(item) {
+    activeLogItem.value = item;
+}
+
+function closeHistoryModal() {
+    activeLogItem.value = null;
+}
+
 // Tracks which row ID is currently sending a PATCH request (so we can disable it while saving)
 const savingId = ref(null);
 
@@ -45,6 +56,11 @@ async function fetchRequests() {
         const res = await fetch(url);
         if (!res.ok) throw new Error('Failed to load requests');
         requests.value = await res.json();
+
+        if (activeLogItem.value) {
+            const refreshed = requests.value.find((row) => row.id === activeLogItem.value.id);
+            activeLogItem.value = refreshed ?? null;
+        }
     } catch (err) {
         errorMessage.value = err.message;
     } finally {
@@ -61,7 +77,7 @@ async function createRequest() {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Accept': 'application/json',
+                Accept: 'application/json',
             },
             body: JSON.stringify(form.value),
         });
@@ -95,9 +111,25 @@ function priorityBadgeClass(priority) {
 function statusSelectClass(status) {
     if (status === 'open') return 'bg-blue-100 text-blue-800 border-blue-200';
     if (status === 'in_progress') return 'bg-yellow-100 text-yellow-800 border-yellow-200';
-    if (status === 'resolved') return 'bg-green-100 text-green-800 border-green-200';
+    if (status === 'resolved') return 'bg-green-100 text-green-800 border-yellow-200'.replace('border-yellow-200', 'border-green-200');
     if (status === 'closed') return 'bg-red-100 text-red-800 border-red-200';
     return 'bg-slate-100 text-slate-700 border-slate-200';
+}
+
+function formatStatusLabel(status) {
+    const labels = {
+        open: 'Open',
+        in_progress: 'In Progress',
+        resolved: 'Resolved',
+        closed: 'Closed',
+    };
+    return labels[status] ?? status;
+}
+
+function formatTimestamp(value) {
+    if (!value) return '';
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
 // Runs when the user picks a new status from the dropdown
@@ -110,7 +142,7 @@ async function updateRequestStatus(item, newStatus) {
             method: 'PATCH',
             headers: {
                 'Content-Type': 'application/json',
-                'Accept': 'application/json',
+                Accept: 'application/json',
             },
             body: JSON.stringify({ status: newStatus }),
         });
@@ -119,6 +151,12 @@ async function updateRequestStatus(item, newStatus) {
         if (!res.ok) throw new Error(data.message || 'Failed to update status');
 
         item.status = data.status;
+        if (Array.isArray(data.logs)) {
+            item.logs = data.logs;
+        }
+        if (activeLogItem.value?.id === item.id) {
+            activeLogItem.value = item;
+        }
     } catch (err) {
         errorMessage.value = err.message || 'Network error while updating status.';
         await fetchRequests();
@@ -147,7 +185,7 @@ async function confirmDelete() {
         const res = await fetch(`/api/requests/${item.id}`, {
             method: 'DELETE',
             headers: {
-                'Accept': 'application/json',
+                Accept: 'application/json',
             },
         });
 
@@ -158,6 +196,9 @@ async function confirmDelete() {
         }
 
         requests.value = requests.value.filter((req) => req.id !== item.id);
+        if (activeLogItem.value?.id === item.id) {
+            activeLogItem.value = null;
+        }
         pendingDeleteItem.value = null;
     } catch (err) {
         errorMessage.value = 'Network error while deleting request.';
@@ -173,7 +214,16 @@ function resetFilters() {
 }
 
 function handleKeydown(event) {
-    if (event.key === 'Escape' && pendingDeleteItem.value) {
+    if (event.key !== 'Escape') return;
+
+    // Close the history/log modal first if it is currently open
+    if (activeLogItem.value) {
+        closeHistoryModal();
+        return;
+    }
+
+    // Otherwise close the delete modal, unless a delete request is still in flight
+    if (pendingDeleteItem.value && deletingId.value === null) {
         closeDeleteModal();
     }
 }
@@ -373,6 +423,72 @@ onBeforeUnmount(() => {
                 </div>
             </section>
 
+            <!-- Request Log Modal -->
+            <div
+                v-if="activeLogItem"
+                class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4"
+                @click.self="closeHistoryModal"
+            >
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="history-modal-title"
+                    class="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+                >
+                    <div class="flex items-start justify-between gap-4">
+                        <div>
+                            <h2 id="history-modal-title" class="text-lg font-bold text-slate-900">
+                                Audit History ·
+                                <span class="font-mono text-emerald-700">{{ activeLogItem.ticket_code }}</span>
+                            </h2>
+                            <p class="text-sm text-slate-500">{{ activeLogItem.title }}</p>
+                        </div>
+                        <button
+                            type="button"
+                            @click="closeHistoryModal"
+                            class="cursor-pointer rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50"
+                        >
+                            Close
+                        </button>
+                    </div>
+
+                    <ul class="mt-4 max-h-80 divide-y divide-slate-100 overflow-y-auto">
+                        <li
+                            v-for="log in activeLogItem.logs ?? []"
+                            :key="log.id"
+                            class="py-3 first:pt-0 last:pb-0 text-sm"
+                        >
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="font-semibold capitalize text-slate-900">
+                                    {{ (log.action || '').replaceAll('_', ' ') }}
+                                </span>
+                                <span class="text-xs text-slate-400">
+                                    {{ formatTimestamp(log.created_at) }}
+                                </span>
+                            </div>
+                            <p class="mt-0.5 text-slate-600">{{ log.message }}</p>
+                            <div
+                                v-if="log.from_status || log.to_status"
+                                class="mt-1 text-xs text-slate-500"
+                            >
+                                <span v-if="log.from_status">
+                                    {{ formatStatusLabel(log.from_status) }} →
+                                </span>
+                                <span class="font-medium text-slate-700">
+                                    {{ formatStatusLabel(log.to_status) }}
+                                </span>
+                            </div>
+                        </li>
+                        <li
+                            v-if="!(activeLogItem.logs && activeLogItem.logs.length)"
+                            class="py-6 text-center text-sm text-slate-500"
+                        >
+                            No audit entries recorded yet.
+                        </li>
+                    </ul>
+                </div>
+            </div>
+
             <div v-if="loading" class="text-center py-8 text-sm text-slate-500">
                 Loading requests from MariaDB...
             </div>
@@ -423,14 +539,23 @@ onBeforeUnmount(() => {
                                 </select>
                             </td>
                             <td class="px-4 py-3 text-right whitespace-nowrap">
-                                <button
-                                    type="button"
-                                    :disabled="deletingId === item.id"
-                                    @click="openDeleteModal(item)"
-                                    class="rounded-lg border border-red-200 bg-red-50 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50 cursor-pointer transition"
-                                >
-                                    {{ deletingId === item.id ? 'Deleting...' : 'Delete' }}
-                                </button>
+                                <div class="inline-flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        @click="openHistoryModal(item)"
+                                        class="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                                    >
+                                        History ({{ item.logs?.length ?? 0 }})
+                                    </button>
+                                    <button
+                                        type="button"
+                                        :disabled="deletingId === item.id"
+                                        @click="openDeleteModal(item)"
+                                        class="rounded-lg border border-red-200 bg-red-50 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50 cursor-pointer transition"
+                                    >
+                                        {{ deletingId === item.id ? 'Deleting...' : 'Delete' }}
+                                    </button>
+                                </div>
                             </td>
                         </tr>
                         <tr v-if="requests.length === 0">
@@ -443,4 +568,4 @@ onBeforeUnmount(() => {
             </div>
         </main>
     </div>
-</template>s
+</template>
