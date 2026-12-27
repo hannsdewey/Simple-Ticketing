@@ -6,7 +6,6 @@ const loading = ref(true);
 const submitting = ref(false);
 const errorMessage = ref('');
 
-// Activity Logs
 const activeLogItem = ref(null);
 
 function openHistoryModal(item) {
@@ -17,28 +16,95 @@ function closeHistoryModal() {
     activeLogItem.value = null;
 }
 
-// Tracks which row ID is currently sending a PATCH request (so we can disable it while saving)
-const savingId = ref(null);
+const activeCommentItem = ref(null);
+const commentForm = ref({
+    author: '',
+    body: '',
+});
+const submittingComment = ref(false);
+const commentError = ref('');
 
-// Tracks delete modal state and active row deletion
+function openCommentModal(item) {
+    commentError.value = '';
+    activeCommentItem.value = item;
+    commentForm.value = {
+        author: item.assigned_to ?? '',
+        body: '',
+    };
+}
+
+function closeCommentModal() {
+    if (submittingComment.value) return;
+    activeCommentItem.value = null;
+    commentError.value = '';
+}
+
+const editingItem = ref(null);
+const savingEdit = ref(false);
+const editError = ref('');
+const editForm = ref({
+    title: '',
+    branch: '',
+    priority: 'medium',
+    assigned_to: '',
+    notes: '',
+});
+
+function openEditModal(item) {
+    editError.value = '';
+    editingItem.value = item;
+    editForm.value = {
+        title: item.title,
+        branch: item.branch,
+        priority: item.priority,
+        assigned_to: item.assigned_to ?? '',
+        notes: item.notes ?? '',
+    };
+}
+
+function closeEditModal() {
+    if (savingEdit.value) return;
+    editingItem.value = null;
+    editError.value = '';
+}
+
+const savingId = ref(null);
 const pendingDeleteItem = ref(null);
 const deletingId = ref(null);
 
-// Slice 4 filter state
 const filters = ref({
     q: '',
     branch: '',
     status: '',
+    assigned_to: '',
 });
 
 const form = ref({
     title: '',
     branch: '',
     priority: 'medium',
+    assigned_to: '',
     notes: '',
 });
 
 let searchTimeout = null;
+
+function syncRowData(updatedData, fallbackItem = null) {
+    const targetId = updatedData.id ?? fallbackItem?.id;
+    const index = requests.value.findIndex((row) => row.id === targetId);
+    const base = index !== -1 ? requests.value[index] : fallbackItem ?? {};
+
+    const merged = {
+        ...base,
+        ...updatedData,
+        logs: Array.isArray(updatedData.logs) ? updatedData.logs : base.logs ?? [],
+        comments: Array.isArray(updatedData.comments) ? updatedData.comments : base.comments ?? [],
+    };
+
+    if (index !== -1) requests.value[index] = merged;
+    if (activeLogItem.value?.id === targetId) activeLogItem.value = merged;
+    if (activeCommentItem.value?.id === targetId) activeCommentItem.value = merged;
+}
 
 async function fetchRequests() {
     loading.value = true;
@@ -49,6 +115,7 @@ async function fetchRequests() {
         if (filters.value.q.trim()) params.set('q', filters.value.q.trim());
         if (filters.value.branch.trim()) params.set('branch', filters.value.branch.trim());
         if (filters.value.status) params.set('status', filters.value.status);
+        if (filters.value.assigned_to.trim()) params.set('assigned_to', filters.value.assigned_to.trim());
 
         const queryString = params.toString();
         const url = queryString ? `/api/requests?${queryString}` : '/api/requests';
@@ -60,6 +127,10 @@ async function fetchRequests() {
         if (activeLogItem.value) {
             const refreshed = requests.value.find((row) => row.id === activeLogItem.value.id);
             activeLogItem.value = refreshed ?? null;
+        }
+        if (activeCommentItem.value) {
+            const refreshed = requests.value.find((row) => row.id === activeCommentItem.value.id);
+            activeCommentItem.value = refreshed ?? null;
         }
     } catch (err) {
         errorMessage.value = err.message;
@@ -89,15 +160,78 @@ async function createRequest() {
             return;
         }
 
-        requests.value.unshift(data);
+        requests.value.unshift({
+            ...data,
+            logs: Array.isArray(data.logs) ? data.logs : [],
+            comments: Array.isArray(data.comments) ? data.comments : [],
+        });
         form.value.title = '';
         form.value.branch = '';
         form.value.priority = 'medium';
+        form.value.assigned_to = '';
         form.value.notes = '';
     } catch (err) {
         errorMessage.value = 'Network error while saving request.';
     } finally {
         submitting.value = false;
+    }
+}
+
+async function submitComment() {
+    if (!activeCommentItem.value) return;
+
+    const target = activeCommentItem.value;
+    submittingComment.value = true;
+    commentError.value = '';
+
+    try {
+        const res = await fetch(`/api/requests/${target.id}/comments`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+            },
+            body: JSON.stringify(commentForm.value),
+        });
+
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Failed to add comment.');
+
+        syncRowData(data, target);
+        commentForm.value.body = '';
+    } catch (err) {
+        commentError.value = err.message || 'Network error while saving comment.';
+    } finally {
+        submittingComment.value = false;
+    }
+}
+
+async function saveEditRequest() {
+    if (!editingItem.value) return;
+
+    const target = editingItem.value;
+    savingEdit.value = true;
+    editError.value = '';
+
+    try {
+        const res = await fetch(`/api/requests/${target.id}`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+            },
+            body: JSON.stringify(editForm.value),
+        });
+
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Failed to update request.');
+
+        syncRowData(data, target);
+        editingItem.value = null;
+    } catch (err) {
+        editError.value = err.message || 'Network error while updating request.';
+    } finally {
+        savingEdit.value = false;
     }
 }
 
@@ -107,11 +241,10 @@ function priorityBadgeClass(priority) {
     return 'bg-slate-100 text-slate-700 border-slate-200';
 }
 
-// Colors the <select> box based on the ticket's current status
 function statusSelectClass(status) {
     if (status === 'open') return 'bg-blue-100 text-blue-800 border-blue-200';
     if (status === 'in_progress') return 'bg-yellow-100 text-yellow-800 border-yellow-200';
-    if (status === 'resolved') return 'bg-green-100 text-green-800 border-yellow-200'.replace('border-yellow-200', 'border-green-200');
+    if (status === 'resolved') return 'bg-green-100 text-green-800 border-green-200';
     if (status === 'closed') return 'bg-red-100 text-red-800 border-red-200';
     return 'bg-slate-100 text-slate-700 border-slate-200';
 }
@@ -132,7 +265,6 @@ function formatTimestamp(value) {
     return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
-// Runs when the user picks a new status from the dropdown
 async function updateRequestStatus(item, newStatus) {
     savingId.value = item.id;
     errorMessage.value = '';
@@ -150,13 +282,7 @@ async function updateRequestStatus(item, newStatus) {
         const data = await res.json();
         if (!res.ok) throw new Error(data.message || 'Failed to update status');
 
-        item.status = data.status;
-        if (Array.isArray(data.logs)) {
-            item.logs = data.logs;
-        }
-        if (activeLogItem.value?.id === item.id) {
-            activeLogItem.value = item;
-        }
+        syncRowData(data, item);
     } catch (err) {
         errorMessage.value = err.message || 'Network error while updating status.';
         await fetchRequests();
@@ -184,9 +310,7 @@ async function confirmDelete() {
     try {
         const res = await fetch(`/api/requests/${item.id}`, {
             method: 'DELETE',
-            headers: {
-                Accept: 'application/json',
-            },
+            headers: { Accept: 'application/json' },
         });
 
         if (!res.ok) {
@@ -196,9 +320,8 @@ async function confirmDelete() {
         }
 
         requests.value = requests.value.filter((req) => req.id !== item.id);
-        if (activeLogItem.value?.id === item.id) {
-            activeLogItem.value = null;
-        }
+        if (activeLogItem.value?.id === item.id) activeLogItem.value = null;
+        if (activeCommentItem.value?.id === item.id) activeCommentItem.value = null;
         pendingDeleteItem.value = null;
     } catch (err) {
         errorMessage.value = 'Network error while deleting request.';
@@ -211,21 +334,15 @@ function resetFilters() {
     filters.value.q = '';
     filters.value.branch = '';
     filters.value.status = '';
+    filters.value.assigned_to = '';
 }
 
 function handleKeydown(event) {
     if (event.key !== 'Escape') return;
-
-    // Close the history/log modal first if it is currently open
-    if (activeLogItem.value) {
-        closeHistoryModal();
-        return;
-    }
-
-    // Otherwise close the delete modal, unless a delete request is still in flight
-    if (pendingDeleteItem.value && deletingId.value === null) {
-        closeDeleteModal();
-    }
+    if (activeLogItem.value) return closeHistoryModal();
+    if (activeCommentItem.value) return closeCommentModal();
+    if (editingItem.value) return closeEditModal();
+    if (pendingDeleteItem.value && deletingId.value === null) closeDeleteModal();
 }
 
 watch(
@@ -252,14 +369,12 @@ onBeforeUnmount(() => {
 
 <template>
     <div class="min-h-screen bg-slate-50 py-10 px-4 text-slate-800">
-        <main class="max-w-4xl mx-auto">
-            <!-- Header -->
+        <main class="max-w-6xl mx-auto">
             <header class="mb-6">
                 <h1 class="text-2xl font-bold text-slate-900">Branch Service Requests</h1>
-                <p class="text-sm text-slate-500">Log and track store IT and hardware tickets.</p>
+                <p class="text-sm text-slate-500">Log, assign, comment on, and track store IT and hardware tickets.</p>
             </header>
 
-            <!-- Create Request Card -->
             <form
                 @submit.prevent="createRequest"
                 class="bg-white border border-slate-200 rounded-xl shadow-sm p-6 mb-8 space-y-4"
@@ -267,143 +382,62 @@ onBeforeUnmount(() => {
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div class="md:col-span-2">
                         <label class="block text-sm font-medium text-slate-700 mb-1">Issue / Request Title</label>
-                        <input
-                            v-model="form.title"
-                            type="text"
-                            required
-                            placeholder="e.g., Barcode printer offline"
-                            class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
-                        />
+                        <input v-model="form.title" type="text" required placeholder="e.g., Barcode printer offline" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     </div>
-
                     <div>
                         <label class="block text-sm font-medium text-slate-700 mb-1">Branch</label>
-                        <input
-                            v-model="form.branch"
-                            type="text"
-                            required
-                            placeholder="e.g., Caloocan"
-                            class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
-                        />
+                        <input v-model="form.branch" type="text" required placeholder="e.g., Caloocan" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     </div>
                 </div>
 
-                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
                     <div>
                         <label class="block text-sm font-medium text-slate-700 mb-1">Priority</label>
-                        <select
-                            v-model="form.priority"
-                            class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
-                        >
+                        <select v-model="form.priority" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
                             <option value="low">Low</option>
                             <option value="medium">Medium</option>
                             <option value="high">High</option>
                         </select>
                     </div>
-
+                    <div>
+                        <label class="block text-sm font-medium text-slate-700 mb-1">Assigned To (optional)</label>
+                        <input v-model="form.assigned_to" type="text" placeholder="e.g., Tech 1 / Name" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                    </div>
                     <div class="md:col-span-2">
                         <label class="block text-sm font-medium text-slate-700 mb-1">Notes (optional)</label>
-                        <input
-                            v-model="form.notes"
-                            type="text"
-                            placeholder="Extra context, counter number, or troubleshooting tried..."
-                            class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
-                        />
+                        <input v-model="form.notes" type="text" placeholder="Extra context, counter number, or troubleshooting tried..." class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     </div>
                 </div>
 
                 <div class="flex justify-end pt-2">
-                    <button
-                        type="submit"
-                        :disabled="submitting"
-                        class="rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-50 cursor-pointer transition"
-                    >
+                    <button type="submit" :disabled="submitting" class="rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-50 cursor-pointer transition">
                         {{ submitting ? 'Saving...' : 'Submit Request' }}
                     </button>
                 </div>
             </form>
 
-            <!-- Delete Confirmation Modal -->
-            <div
-                v-if="pendingDeleteItem"
-                class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4"
-                @click.self="closeDeleteModal"
-            >
-                <div
-                    role="dialog"
-                    aria-modal="true"
-                    aria-labelledby="delete-modal-title"
-                    class="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
-                >
-                    <h2 id="delete-modal-title" class="text-lg font-bold text-slate-900">
-                        Delete Service Request
-                    </h2>
-                    <p class="mt-2 text-sm text-slate-600">
-                        Are you sure you want to permanently remove
-                        <span class="font-mono font-semibold text-slate-900">{{ pendingDeleteItem.ticket_code }}</span>?
-                    </p>
-
-                    <div class="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
-                        <div class="font-medium text-slate-900">{{ pendingDeleteItem.title }}</div>
-                        <div class="text-xs text-slate-500">Branch: {{ pendingDeleteItem.branch }}</div>
-                    </div>
-
-                    <div class="mt-6 flex justify-end gap-3">
-                        <button
-                            type="button"
-                            :disabled="deletingId !== null"
-                            @click="closeDeleteModal"
-                            class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer transition"
-                        >
-                            Cancel
-                        </button>
-                        <button
-                            type="button"
-                            :disabled="deletingId !== null"
-                            @click="confirmDelete"
-                            class="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer transition"
-                        >
-                            {{ deletingId !== null ? 'Deleting...' : 'Delete Ticket' }}
-                        </button>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Feedback Messages -->
             <div v-if="errorMessage" class="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
                 {{ errorMessage }}
             </div>
 
-            <!-- Filter & Search Bar -->
             <section class="mb-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                <div class="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+                <div class="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
                     <div class="md:col-span-2">
-                        <label class="block text-xs font-medium text-slate-600 mb-1">Search (Ticket, Title, Notes)</label>
-                        <input
-                            v-model="filters.q"
-                            type="text"
-                            placeholder="e.g., REQ-0001, scanner, USB..."
-                            class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
-                        />
+                        <label class="block text-xs font-medium text-slate-600 mb-1">Search (Ticket, Title, Assignee, Notes)</label>
+                        <input v-model="filters.q" type="text" placeholder="e.g., REQ-0001, scanner, USB..." class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     </div>
-
                     <div>
                         <label class="block text-xs font-medium text-slate-600 mb-1">Branch</label>
-                        <input
-                            v-model="filters.branch"
-                            type="text"
-                            placeholder="e.g., Caloocan"
-                            class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
-                        />
+                        <input v-model="filters.branch" type="text" placeholder="e.g., Caloocan" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                     </div>
-
+                    <div>
+                        <label class="block text-xs font-medium text-slate-600 mb-1">Assignee</label>
+                        <input v-model="filters.assigned_to" type="text" placeholder="Name or __unassigned__" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                    </div>
                     <div class="flex items-end gap-2">
                         <div class="flex-1">
                             <label class="block text-xs font-medium text-slate-600 mb-1">Status</label>
-                            <select
-                                v-model="filters.status"
-                                class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
-                            >
+                            <select v-model="filters.status" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
                                 <option value="">All</option>
                                 <option value="open">Open</option>
                                 <option value="in_progress">In Progress</option>
@@ -411,89 +445,17 @@ onBeforeUnmount(() => {
                                 <option value="closed">Closed</option>
                             </select>
                         </div>
-
-                        <button
-                            type="button"
-                            @click="resetFilters"
-                            class="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-50 cursor-pointer transition"
-                        >
+                        <button type="button" @click="resetFilters" class="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-800 cursor-pointer transition">
                             Reset
                         </button>
                     </div>
                 </div>
             </section>
 
-            <!-- Request Log Modal -->
-            <div
-                v-if="activeLogItem"
-                class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4"
-                @click.self="closeHistoryModal"
-            >
-                <div
-                    role="dialog"
-                    aria-modal="true"
-                    aria-labelledby="history-modal-title"
-                    class="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
-                >
-                    <div class="flex items-start justify-between gap-4">
-                        <div>
-                            <h2 id="history-modal-title" class="text-lg font-bold text-slate-900">
-                                Audit History ·
-                                <span class="font-mono text-emerald-700">{{ activeLogItem.ticket_code }}</span>
-                            </h2>
-                            <p class="text-sm text-slate-500">{{ activeLogItem.title }}</p>
-                        </div>
-                        <button
-                            type="button"
-                            @click="closeHistoryModal"
-                            class="cursor-pointer rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50"
-                        >
-                            Close
-                        </button>
-                    </div>
-
-                    <ul class="mt-4 max-h-80 divide-y divide-slate-100 overflow-y-auto">
-                        <li
-                            v-for="log in activeLogItem.logs ?? []"
-                            :key="log.id"
-                            class="py-3 first:pt-0 last:pb-0 text-sm"
-                        >
-                            <div class="flex items-center justify-between gap-2">
-                                <span class="font-semibold capitalize text-slate-900">
-                                    {{ (log.action || '').replaceAll('_', ' ') }}
-                                </span>
-                                <span class="text-xs text-slate-400">
-                                    {{ formatTimestamp(log.created_at) }}
-                                </span>
-                            </div>
-                            <p class="mt-0.5 text-slate-600">{{ log.message }}</p>
-                            <div
-                                v-if="log.from_status || log.to_status"
-                                class="mt-1 text-xs text-slate-500"
-                            >
-                                <span v-if="log.from_status">
-                                    {{ formatStatusLabel(log.from_status) }} →
-                                </span>
-                                <span class="font-medium text-slate-700">
-                                    {{ formatStatusLabel(log.to_status) }}
-                                </span>
-                            </div>
-                        </li>
-                        <li
-                            v-if="!(activeLogItem.logs && activeLogItem.logs.length)"
-                            class="py-6 text-center text-sm text-slate-500"
-                        >
-                            No audit entries recorded yet.
-                        </li>
-                    </ul>
-                </div>
-            </div>
-
             <div v-if="loading" class="text-center py-8 text-sm text-slate-500">
                 Loading requests from MariaDB...
             </div>
 
-            <!-- Requests Table -->
             <div v-else class="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
                 <table class="w-full text-left text-sm">
                     <thead class="bg-slate-100 border-b border-slate-200 text-xs uppercase tracking-wider text-slate-600">
@@ -501,26 +463,26 @@ onBeforeUnmount(() => {
                             <th class="px-4 py-3">Ticket</th>
                             <th class="px-4 py-3">Title</th>
                             <th class="px-4 py-3">Branch</th>
+                            <th class="px-4 py-3">Assigned To</th>
                             <th class="px-4 py-3">Priority</th>
-                            <th class="px-4 py-3">Status</th>
-                            <th class="px-4 py-3 text-right">Actions</th>
+                            <th class="px-4 py-3 text-center">Status</th>
+                            <th class="px-4 py-3 text-center">Actions</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-200">
                         <tr v-for="item in requests" :key="item.id" class="hover:bg-slate-50 transition">
-                            <td class="px-4 py-3 font-mono font-semibold text-emerald-700 whitespace-nowrap">
-                                {{ item.ticket_code }}
-                            </td>
+                            <td class="px-4 py-3 font-mono font-semibold text-emerald-700 whitespace-nowrap">{{ item.ticket_code }}</td>
                             <td class="px-4 py-3">
                                 <div class="font-medium text-slate-900">{{ item.title }}</div>
                                 <div v-if="item.notes" class="text-xs text-slate-500 mt-0.5">{{ item.notes }}</div>
                             </td>
                             <td class="px-4 py-3 text-slate-700">{{ item.branch }}</td>
+                            <td class="px-4 py-3 text-slate-700">
+                                <span v-if="item.assigned_to" class="font-medium text-slate-900">{{ item.assigned_to }}</span>
+                                <span v-else class="italic text-slate-400">Unassigned</span>
+                            </td>
                             <td class="px-4 py-3">
-                                <span
-                                    class="inline-block rounded-full border px-2.5 py-0.5 text-xs font-medium capitalize"
-                                    :class="priorityBadgeClass(item.priority)"
-                                >
+                                <span class="inline-block rounded-full border px-2.5 py-0.5 text-xs font-medium capitalize" :class="priorityBadgeClass(item.priority)">
                                     {{ item.priority }}
                                 </span>
                             </td>
@@ -540,31 +502,201 @@ onBeforeUnmount(() => {
                             </td>
                             <td class="px-4 py-3 text-right whitespace-nowrap">
                                 <div class="inline-flex items-center gap-2">
-                                    <button
-                                        type="button"
-                                        @click="openHistoryModal(item)"
-                                        class="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-                                    >
+                                    <button type="button" @click="openEditModal(item)" class="rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer transition">
+                                        Edit
+                                    </button>
+                                    <button type="button" @click="openCommentModal(item)" class="rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer transition">
+                                        Comments ({{ item.comments?.length ?? 0 }})
+                                    </button>
+                                    <button type="button" @click="openHistoryModal(item)" class="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50">
                                         History ({{ item.logs?.length ?? 0 }})
                                     </button>
-                                    <button
-                                        type="button"
-                                        :disabled="deletingId === item.id"
-                                        @click="openDeleteModal(item)"
-                                        class="rounded-lg border border-red-200 bg-red-50 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50 cursor-pointer transition"
-                                    >
+                                    <button type="button" :disabled="deletingId === item.id" @click="openDeleteModal(item)" class="rounded-lg border border-red-200 bg-red-50 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50 cursor-pointer transition">
                                         {{ deletingId === item.id ? 'Deleting...' : 'Delete' }}
                                     </button>
                                 </div>
                             </td>
                         </tr>
                         <tr v-if="requests.length === 0">
-                            <td colspan="6" class="px-4 py-8 text-center text-slate-500">
+                            <td colspan="7" class="px-4 py-8 text-center text-slate-500">
                                 No matching requests found. Submit one above or reset your filters.
                             </td>
                         </tr>
                     </tbody>
                 </table>
+            </div>
+
+            <!-- Internal Comments Modal -->
+            <div
+                v-if="activeCommentItem"
+                class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4"
+                @click.self="closeCommentModal"
+            >
+                <div role="dialog" aria-modal="true" class="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+                    <div class="flex items-start justify-between gap-4">
+                        <div>
+                            <h2 class="text-lg font-bold text-slate-900">
+                                Comments · <span class="font-mono text-emerald-700">{{ activeCommentItem.ticket_code }}</span>
+                            </h2>
+                            <p class="text-sm text-slate-500">{{ activeCommentItem.title }}</p>
+                        </div>
+                        <button type="button" :disabled="submittingComment" @click="closeCommentModal" class="cursor-pointer rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50">
+                            Close
+                        </button>
+                    </div>
+
+                    <div v-if="commentError" class="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                        {{ commentError }}
+                    </div>
+
+                    <form @submit.prevent="submitComment" class="mt-4 space-y-3">
+                        <div>
+                            <label class="block text-xs font-medium text-slate-600 mb-1">Author (optional)</label>
+                            <input v-model="commentForm.author" type="text" placeholder="e.g., IT Support" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-600 mb-1">Troubleshooting Note / Comment</label>
+                            <textarea v-model="commentForm.body" rows="3" required placeholder="e.g., Checked USB cable and power brick; waiting for replacement." class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"></textarea>
+                        </div>
+                        <div class="flex justify-end">
+                            <button type="submit" :disabled="submittingComment" class="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer">
+                                {{ submittingComment ? 'Posting...' : 'Post Comment' }}
+                            </button>
+                        </div>
+                    </form>
+
+                    <ul class="mt-5 max-h-64 divide-y divide-slate-100 overflow-y-auto border-t border-slate-100 pt-3">
+                        <li v-for="comment in activeCommentItem.comments ?? []" :key="comment.id" class="py-3 first:pt-0 last:pb-0 text-sm">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="font-semibold text-slate-900">{{ comment.author || 'IT Support' }}</span>
+                                <span class="text-xs text-slate-400">{{ formatTimestamp(comment.created_at) }}</span>
+                            </div>
+                            <p class="mt-1 whitespace-pre-line text-slate-600">{{ comment.body }}</p>
+                        </li>
+                        <li v-if="!(activeCommentItem.comments && activeCommentItem.comments.length)" class="py-6 text-center text-sm text-slate-500">
+                            No comments posted yet.
+                        </li>
+                    </ul>
+                </div>
+            </div>
+
+            <!-- Edit Modal -->
+            <div
+                v-if="editingItem"
+                class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4"
+                @click.self="closeEditModal"
+            >
+                <div role="dialog" aria-modal="true" class="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+                    <div class="flex items-start justify-between gap-4">
+                        <div>
+                            <h2 class="text-lg font-bold text-slate-900">
+                                Edit Ticket · <span class="font-mono text-emerald-700">{{ editingItem.ticket_code }}</span>
+                            </h2>
+                            <p class="text-sm text-slate-500">Update details, assignee, or priority.</p>
+                        </div>
+                        <button type="button" :disabled="savingEdit" @click="closeEditModal" class="cursor-pointer rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50">
+                            Close
+                        </button>
+                    </div>
+                    <div v-if="editError" class="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                        {{ editError }}
+                    </div>
+                    <form @submit.prevent="saveEditRequest" class="mt-4 space-y-4">
+                        <div>
+                            <label class="block text-sm font-medium text-slate-700 mb-1">Issue / Request Title</label>
+                            <input v-model="editForm.title" type="text" required class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        </div>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-sm font-medium text-slate-700 mb-1">Branch</label>
+                                <input v-model="editForm.branch" type="text" required class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                            </div>
+                            <div>
+                                <label class="block text-sm font-medium text-slate-700 mb-1">Priority</label>
+                                <select v-model="editForm.priority" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+                                    <option value="low">Low</option>
+                                    <option value="medium">Medium</option>
+                                    <option value="high">High</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-slate-700 mb-1">Assigned To</label>
+                            <input v-model="editForm.assigned_to" type="text" placeholder="Leave blank to unassign" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-slate-700 mb-1">Notes</label>
+                            <input v-model="editForm.notes" type="text" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                        </div>
+                        <div class="flex justify-end gap-2 pt-2">
+                            <button type="button" :disabled="savingEdit" @click="closeEditModal" class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+                                Cancel
+                            </button>
+                            <button type="submit" :disabled="savingEdit" class="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 cursor-pointer">
+                                {{ savingEdit ? 'Saving...' : 'Save Changes' }}
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
+            <!-- Audit History Modal -->
+            <div
+                v-if="activeLogItem"
+                class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4"
+                @click.self="closeHistoryModal"
+            >
+                <div role="dialog" aria-modal="true" class="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+                    <div class="flex items-start justify-between gap-4">
+                        <div>
+                            <h2 class="text-lg font-bold text-slate-900">
+                                Audit History · <span class="font-mono text-emerald-700">{{ activeLogItem.ticket_code }}</span>
+                            </h2>
+                            <p class="text-sm text-slate-500">{{ activeLogItem.title }}</p>
+                        </div>
+                        <button type="button" @click="closeHistoryModal" class="cursor-pointer rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50">
+                            Close
+                        </button>
+                    </div>
+                    <ul class="mt-4 max-h-80 divide-y divide-slate-100 overflow-y-auto">
+                        <li v-for="log in activeLogItem.logs ?? []" :key="log.id" class="py-3 first:pt-0 last:pb-0 text-sm">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="font-semibold capitalize text-slate-900">{{ (log.action || '').replaceAll('_', ' ') }}</span>
+                                <span class="text-xs text-slate-400">{{ formatTimestamp(log.created_at) }}</span>
+                            </div>
+                            <p class="mt-0.5 text-slate-600">{{ log.message }}</p>
+                            <div v-if="log.from_status || log.to_status" class="mt-1 text-xs text-slate-500">
+                                <span v-if="log.from_status">{{ formatStatusLabel(log.from_status) }} → </span>
+                                <span class="font-medium text-slate-700">{{ formatStatusLabel(log.to_status) }}</span>
+                            </div>
+                        </li>
+                        <li v-if="!(activeLogItem.logs && activeLogItem.logs.length)" class="py-6 text-center text-sm text-slate-500">
+                            No audit entries recorded yet.
+                        </li>
+                    </ul>
+                </div>
+            </div>
+
+            <!-- Delete Confirmation Modal -->
+            <div
+                v-if="pendingDeleteItem"
+                class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4"
+                @click.self="closeDeleteModal"
+            >
+                <div role="dialog" aria-modal="true" class="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl">
+                    <h2 class="text-lg font-bold text-slate-900">Delete Service Request</h2>
+                    <p class="mt-2 text-sm text-slate-600">
+                        Permanently remove <span class="font-mono font-semibold text-slate-900">{{ pendingDeleteItem.ticket_code }}</span>?
+                    </p>
+                    <div class="mt-6 flex justify-end gap-3">
+                        <button type="button" :disabled="deletingId !== null" @click="closeDeleteModal" class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+                            Cancel
+                        </button>
+                        <button type="button" :disabled="deletingId !== null" @click="confirmDelete" class="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 cursor-pointer">
+                            {{ deletingId !== null ? 'Deleting...' : 'Delete Ticket' }}
+                        </button>
+                    </div>
+                </div>
             </div>
         </main>
     </div>
